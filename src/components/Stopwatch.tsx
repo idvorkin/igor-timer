@@ -1,8 +1,12 @@
-import { formatStopwatchTime, useStopwatch } from "../hooks/useStopwatch";
+import { formatStopwatchTime, type useStopwatch } from "../hooks/useStopwatch";
 import styles from "./Stopwatch.module.css";
 
-export function Stopwatch() {
-	const { state, toggle, reset, lap } = useStopwatch();
+interface StopwatchProps {
+	stopwatch: ReturnType<typeof useStopwatch>;
+}
+
+export function Stopwatch({ stopwatch }: StopwatchProps) {
+	const { state, toggle, reset, lap } = stopwatch;
 	const time = formatStopwatchTime(state.elapsedMs);
 
 	return (

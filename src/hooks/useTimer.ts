@@ -19,6 +19,7 @@ export interface TimerState {
 	phase: Phase;
 	timeLeft: number;
 	currentRound: number;
+	currentCycle: number;
 	totalRounds: number;
 	totalElapsed: number;
 }
@@ -29,9 +30,14 @@ const DEFAULT_STATE: TimerState = {
 	phase: "idle",
 	timeLeft: 0,
 	currentRound: 1,
+	currentCycle: 1,
 	totalRounds: 6,
 	totalElapsed: 0,
 };
+
+// How often to look at the clock. Short, so a phase change lands close to its
+// real time; the display only changes once a second.
+const TICK_MS = 100;
 
 export function useTimer(profile: TimerProfile) {
 	const [state, setState] = useState<TimerState>({
@@ -40,6 +46,12 @@ export function useTimer(profile: TimerProfile) {
 	});
 
 	const intervalRef = useRef<number | null>(null);
+	// Wall-clock times, so a throttled or suspended page catches up instead of
+	// running late. Only meaningful while running.
+	const startedAtRef = useRef(0);
+	const phaseEndsAtRef = useRef(0);
+	// When the timer was paused, to shift both times on resume
+	const pausedAtRef = useRef(0);
 	const stateRef = useRef(state);
 	const profileRef = useRef(profile);
 
@@ -55,7 +67,9 @@ export function useTimer(profile: TimerProfile) {
 	const { playStartBeep, playEndBeep, playCountdownBeep, playFinishBeep } = useAudio();
 
 	const calculateTotalTime = useCallback(() => {
-		return ((profile.workTime + profile.restTime) * profile.rounds * profile.cycles) + profile.prepTime;
+		// The workout ends after the last work interval, so the last rest never runs
+		const intervals = Math.max(1, profile.rounds) * Math.max(1, profile.cycles);
+		return (profile.workTime + profile.restTime) * intervals - profile.restTime + profile.prepTime;
 	}, [profile]);
 
 	const clearTimer = useCallback(() => {
@@ -81,66 +95,67 @@ export function useTimer(profile: TimerProfile) {
 
 		if (!currentState.isRunning) return;
 
-		const newTimeLeft = currentState.timeLeft - 1;
+		const now = Date.now();
+		let { phase, currentRound, currentCycle } = currentState;
 
-		// Countdown beeps
-		if (newTimeLeft <= 3 && newTimeLeft > 0) {
-			playCountdownBeep();
+		// Usually zero or one step; more when the page was suspended for a while
+		while (phase !== "done" && now >= phaseEndsAtRef.current) {
+			if (phase === "work") {
+				if (currentRound < currentProfile.rounds || currentCycle < currentProfile.cycles) {
+					phase = "rest";
+					phaseEndsAtRef.current += currentProfile.restTime * 1000;
+				} else {
+					phase = "done";
+				}
+			} else {
+				if (phase === "rest") {
+					if (currentRound < currentProfile.rounds) {
+						currentRound += 1;
+					} else {
+						currentRound = 1;
+						currentCycle += 1;
+					}
+				}
+				phase = "work";
+				phaseEndsAtRef.current += currentProfile.workTime * 1000;
+			}
 		}
 
-		let newState: TimerState;
+		const isDone = phase === "done";
+		const endedAt = isDone ? phaseEndsAtRef.current : now;
+		const newState: TimerState = {
+			...currentState,
+			isRunning: !isDone,
+			phase,
+			currentRound,
+			currentCycle,
+			timeLeft: isDone ? 0 : Math.ceil((phaseEndsAtRef.current - now) / 1000),
+			totalElapsed: Math.floor((endedAt - startedAtRef.current) / 1000),
+		};
 
-		if (newTimeLeft <= 0) {
-			// Phase transition
-			if (currentState.phase === "prep") {
-				playStartBeep();
-				newState = {
-					...currentState,
-					phase: "work",
-					timeLeft: currentProfile.workTime,
-					totalElapsed: currentState.totalElapsed + 1,
-				};
-			} else if (currentState.phase === "work") {
-				playEndBeep();
-				// Check if this was the last round
-				if (currentState.currentRound >= currentProfile.rounds) {
-					clearTimer();
-					playFinishBeep();
-					newState = {
-						...currentState,
-						phase: "done",
-						timeLeft: 0,
-						isRunning: false,
-						totalElapsed: currentState.totalElapsed + 1,
-					};
-				} else {
-					// Go to rest
-					newState = {
-						...currentState,
-						phase: "rest",
-						timeLeft: currentProfile.restTime,
-						totalElapsed: currentState.totalElapsed + 1,
-					};
-				}
-			} else if (currentState.phase === "rest") {
-				playStartBeep();
-				newState = {
-					...currentState,
-					phase: "work",
-					timeLeft: currentProfile.workTime,
-					currentRound: currentState.currentRound + 1,
-					totalElapsed: currentState.totalElapsed + 1,
-				};
-			} else {
-				newState = currentState;
-			}
-		} else {
-			// Normal tick
-			newState = {
-				...currentState,
-				timeLeft: newTimeLeft,
-				totalElapsed: currentState.totalElapsed + 1,
-			};
+		const phaseChanged =
+			phase !== currentState.phase ||
+			currentRound !== currentState.currentRound ||
+			currentCycle !== currentState.currentCycle;
+
+		if (
+			!phaseChanged &&
+			newState.timeLeft === currentState.timeLeft &&
+			newState.totalElapsed === currentState.totalElapsed
+		) {
+			return;
+		}
+
+		// One sound per tick, for where the timer is now, not for every phase missed
+		if (isDone) {
+			clearTimer();
+			playEndBeep();
+			playFinishBeep();
+		} else if (phaseChanged) {
+			if (phase === "work") playStartBeep();
+			else playEndBeep();
+		} else if (newState.timeLeft <= 3 && newState.timeLeft !== currentState.timeLeft) {
+			playCountdownBeep();
 		}
 
 		// Update ref immediately so next tick sees correct state
@@ -156,13 +171,19 @@ export function useTimer(profile: TimerProfile) {
 		audioService.ensureRunning();
 
 		const currentState = stateRef.current;
+		const now = Date.now();
 
 		let newState: TimerState;
 		if (currentState.isPaused) {
 			// Resume
+			const pausedFor = now - pausedAtRef.current;
+			startedAtRef.current += pausedFor;
+			phaseEndsAtRef.current += pausedFor;
 			newState = { ...currentState, isRunning: true, isPaused: false };
 		} else {
 			// Fresh start
+			startedAtRef.current = now;
+			phaseEndsAtRef.current = now + profileRef.current.prepTime * 1000;
 			playStartBeep();
 			newState = {
 				isRunning: true,
@@ -170,6 +191,7 @@ export function useTimer(profile: TimerProfile) {
 				phase: "prep",
 				timeLeft: profileRef.current.prepTime,
 				currentRound: 1,
+				currentCycle: 1,
 				totalRounds: profileRef.current.rounds,
 				totalElapsed: 0,
 			};
@@ -181,15 +203,20 @@ export function useTimer(profile: TimerProfile) {
 
 		// Clear any existing interval first
 		clearTimer();
-		intervalRef.current = window.setInterval(tick, 1000);
+		intervalRef.current = window.setInterval(tick, TICK_MS);
 	}, [playStartBeep, tick, clearTimer]);
 
 	const pause = useCallback(() => {
+		// Catch up first, in case the page was throttled since the last tick
+		tick();
+		if (!stateRef.current.isRunning) return;
+
 		clearTimer();
+		pausedAtRef.current = Date.now();
 		const newState = { ...stateRef.current, isRunning: false, isPaused: true };
 		stateRef.current = newState;
 		setState(newState);
-	}, [clearTimer]);
+	}, [clearTimer, tick]);
 
 	const toggle = useCallback(() => {
 		if (stateRef.current.isRunning) {
@@ -198,6 +225,12 @@ export function useTimer(profile: TimerProfile) {
 			start();
 		}
 	}, [start, pause]);
+
+	// Catch up at once when the page comes back, rather than on the next tick
+	useEffect(() => {
+		document.addEventListener("visibilitychange", tick);
+		return () => document.removeEventListener("visibilitychange", tick);
+	}, [tick]);
 
 	// Cleanup on unmount
 	useEffect(() => {

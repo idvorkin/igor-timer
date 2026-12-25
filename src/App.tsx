@@ -11,6 +11,8 @@ import { Stopwatch } from "./components/Stopwatch";
 import { TimerDisplay } from "./components/TimerDisplay";
 import { TimerHeader } from "./components/TimerHeader";
 import { UpdateBanner } from "./components/UpdateBanner";
+import { useBugReporter } from "./contexts/BugReporterContext";
+import { useStopwatch } from "./hooks/useStopwatch";
 import { type TimerProfile, useTimer } from "./hooks/useTimer";
 import { useWakeLock } from "./hooks/useWakeLock";
 
@@ -44,6 +46,9 @@ export default function App() {
 	});
 
 	const { state, toggle, reset, calculateTotalTime } = useTimer(profile);
+	const { showBugDialog } = useBugReporter();
+	// Lives here so it keeps running while another tab is showing
+	const stopwatch = useStopwatch();
 
 	// Keep screen awake while app is open
 	useWakeLock();
@@ -71,9 +76,18 @@ export default function App() {
 		setActivePreset("custom");
 	}, []);
 
-	// Keyboard shortcuts
+	// Keyboard shortcuts for the round timer, only while it is what's showing
+	const shortcutsEnabled =
+		mode === "rounds" && !isAppSettingsOpen && !isTimerSettingsOpen && !showBugDialog;
+
 	useEffect(() => {
+		if (!shortcutsEnabled) return;
+
 		const handleKeyDown = (e: KeyboardEvent) => {
+			// Leave browser shortcuts such as Ctrl+R alone
+			if (e.ctrlKey || e.metaKey || e.altKey) return;
+			if (e.target instanceof Element && e.target.closest("input, textarea, select")) return;
+
 			if (e.code === "Space") {
 				e.preventDefault();
 				toggle();
@@ -84,7 +98,7 @@ export default function App() {
 
 		document.addEventListener("keydown", handleKeyDown);
 		return () => document.removeEventListener("keydown", handleKeyDown);
-	}, [toggle, handleReset]);
+	}, [shortcutsEnabled, toggle, handleReset]);
 
 	// Calculate display values
 	const totalTime = calculateTotalTime();
@@ -95,6 +109,10 @@ export default function App() {
 	const mainTime = state.isRunning || state.isPaused
 		? formatTime(state.timeLeft)
 		: formatTime(profile.workTime);
+
+	const headerName = profile.cycles > 1
+		? `${profile.name} · CYCLE ${state.currentCycle}/${profile.cycles}`
+		: profile.name;
 
 	const previewLabel = state.phase === "rest" ? "WORK" : "REST";
 	const previewTime = state.phase === "rest"
@@ -109,7 +127,7 @@ export default function App() {
 			{mode === "rounds" && (
 				<>
 					<TimerHeader
-						profileName={profile.name}
+						profileName={headerName}
 						totalTime={formatTime(remainingTime)}
 						onSettingsClick={() => setIsAppSettingsOpen(true)}
 						onResetClick={handleReset}
@@ -141,7 +159,7 @@ export default function App() {
 			{mode === "stopwatch" && (
 				<>
 					<ModeHeader title="STOPWATCH" onSettingsClick={() => setIsAppSettingsOpen(true)} />
-					<Stopwatch />
+					<Stopwatch stopwatch={stopwatch} />
 				</>
 			)}
 			{mode === "sets" && (

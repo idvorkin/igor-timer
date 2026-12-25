@@ -33,9 +33,9 @@ describe("useTimer", () => {
 	it("should calculate total time correctly", () => {
 		const { result } = renderHook(() => useTimer(defaultProfile));
 
-		// (workTime + restTime) * rounds * cycles + prepTime
-		// (3 + 2) * 2 * 1 + 2 = 12
-		expect(result.current.calculateTotalTime()).toBe(12);
+		// (workTime + restTime) * rounds * cycles + prepTime, less the last rest,
+		// which never runs: (3 + 2) * 2 * 1 + 2 - 2 = 10
+		expect(result.current.calculateTotalTime()).toBe(10);
 	});
 
 	it("should start timer and enter prep phase", () => {
@@ -218,5 +218,73 @@ describe("useTimer", () => {
 
 		expect(result.current.state.isRunning).toBe(false);
 		expect(result.current.state.isPaused).toBe(true);
+	});
+
+	it("should use up exactly the calculated total time", () => {
+		const { result } = renderHook(() => useTimer({ ...defaultProfile, cycles: 2 }));
+		const total = result.current.calculateTotalTime();
+
+		act(() => result.current.start());
+		act(() => vi.advanceTimersByTime(total * 1000 - 100));
+		expect(result.current.state.phase).toBe("work");
+		expect(result.current.state.timeLeft).toBe(1);
+
+		act(() => vi.advanceTimersByTime(100));
+		expect(result.current.state.phase).toBe("done");
+		expect(result.current.state.totalElapsed).toBe(total);
+	});
+
+	it("should run every cycle", () => {
+		const { result } = renderHook(() => useTimer({ ...defaultProfile, cycles: 2 }));
+
+		act(() => result.current.start());
+		// prep(2) + work(3) + rest(2) + work(3): end of cycle 1
+		act(() => vi.advanceTimersByTime(10_000));
+		expect(result.current.state).toMatchObject({ phase: "rest", isRunning: true, currentCycle: 1 });
+
+		act(() => vi.advanceTimersByTime(2000));
+		expect(result.current.state).toMatchObject({ phase: "work", currentRound: 1, currentCycle: 2 });
+
+		act(() => vi.advanceTimersByTime(8000));
+		expect(result.current.state).toMatchObject({ phase: "done", isRunning: false });
+	});
+
+	it("should catch up with the clock after the page was suspended", () => {
+		const { result } = renderHook(() => useTimer(defaultProfile));
+
+		act(() => result.current.start());
+		act(() => {
+			// The clock moves on while no timer callback runs
+			vi.setSystemTime(Date.now() + 6000);
+			document.dispatchEvent(new Event("visibilitychange"));
+		});
+
+		// prep(2) + work(3) are over, one second into rest(2)
+		expect(result.current.state).toMatchObject({ phase: "rest", timeLeft: 1, totalElapsed: 6 });
+	});
+
+	it("should finish when the page was suspended past the end", () => {
+		const { result } = renderHook(() => useTimer(defaultProfile));
+
+		act(() => result.current.start());
+		act(() => {
+			vi.setSystemTime(Date.now() + 3_600_000);
+			vi.advanceTimersByTime(1000);
+		});
+
+		expect(result.current.state).toMatchObject({ phase: "done", timeLeft: 0, totalElapsed: 10 });
+	});
+
+	it("should keep the partial second across a pause", () => {
+		const { result } = renderHook(() => useTimer(defaultProfile));
+
+		act(() => result.current.start());
+		act(() => vi.advanceTimersByTime(600));
+		act(() => result.current.pause());
+		act(() => vi.advanceTimersByTime(5000));
+		act(() => result.current.start());
+		act(() => vi.advanceTimersByTime(1400));
+
+		expect(result.current.state).toMatchObject({ phase: "work", timeLeft: 3 });
 	});
 });

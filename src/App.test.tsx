@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -89,5 +89,46 @@ describe("App", () => {
 
 		expect(screen.getByText("SETTINGS")).toBeInTheDocument();
 		expect(screen.getByText("Igor Timer")).toBeInTheDocument();
+	});
+
+	it("should start with Space and leave typing in a field alone", async () => {
+		const user = userEvent.setup();
+		renderApp();
+
+		await user.click(screen.getByLabelText("Timer Settings"));
+		const input = screen.getByLabelText("ROUNDS");
+		input.focus();
+		// false means the app swallowed the key
+		expect(fireEvent.keyDown(input, { code: "Space", key: " " })).toBe(true);
+		expect(screen.queryByText("GET READY")).not.toBeInTheDocument();
+
+		await user.click(screen.getByLabelText("Close"));
+		fireEvent.keyDown(document.body, { code: "Space", key: " " });
+		expect(screen.getByText("GET READY")).toBeInTheDocument();
+	});
+
+	it("should not start the hidden round timer with Space on another tab", async () => {
+		const user = userEvent.setup();
+		renderApp();
+
+		await user.click(screen.getByText("STOPWATCH"));
+		fireEvent.keyDown(document.body, { code: "Space", key: " " });
+		await user.click(screen.getByText("ROUNDS"));
+
+		expect(screen.queryByText("GET READY")).not.toBeInTheDocument();
+	});
+
+	it("should keep a running stopwatch and its laps when switching tabs", async () => {
+		const user = userEvent.setup();
+		renderApp();
+
+		await user.click(screen.getByText("STOPWATCH"));
+		await user.click(screen.getByLabelText("Start"));
+		await user.click(screen.getByText("LAP"));
+		await user.click(screen.getByText("SETS"));
+		await user.click(screen.getByText("STOPWATCH"));
+
+		expect(screen.getByText("Lap 1")).toBeInTheDocument();
+		expect(screen.getByText("STOP")).toBeInTheDocument();
 	});
 });
